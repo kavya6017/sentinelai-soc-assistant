@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SentinelAI - SOC Console</title>
+<style>
+:root{--bg:#f6f7f9;--panel:#fff;--text:#1b1f24;--muted:#667085;--line:#e4e7ec;--accent:#2f5bea;--crit:#b42318;--high:#c4320a;--med:#b54708;--low:#067647;--hl:#fff4c2}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1318;--panel:#181d24;--text:#e6e9ee;--muted:#98a2b3;--line:#2a313b;--accent:#7a9bff;--crit:#ff7b72;--high:#ff9a5c;--med:#f5b84b;--low:#4cc38a;--hl:#3a3510}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,"Segoe UI",sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:12px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
+h1{font-size:18px;margin:0}
+h2{font-size:15px;margin:0 0 8px}
+main{display:grid;grid-template-columns:320px 1fr;gap:16px;padding:16px;max-width:1300px;margin:0 auto}
+@media (max-width:800px){main{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+.muted{color:var(--muted)}
+.mode{font-size:12px;padding:3px 10px;border-radius:99px;border:1px solid var(--line);color:var(--muted)}
+.inc{padding:10px;border:1px solid var(--line);border-radius:8px;margin-bottom:8px;cursor:pointer}
+.inc:hover,.inc.sel{border-color:var(--accent)}
+.sev{font-size:11px;font-weight:600;text-transform:uppercase;padding:1px 8px;border-radius:99px;border:1px solid currentColor}
+.sev.critical{color:var(--crit)}.sev.high{color:var(--high)}.sev.medium{color:var(--med)}.sev.low{color:var(--low)}
+.chip{font-size:12px;color:var(--muted)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top;word-break:break-word}
+tr.hl td{background:var(--hl)}
+.tablewrap{overflow-x:auto}
+button{font:inherit;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+.bar{height:8px;background:var(--line);border-radius:99px;overflow:hidden;width:160px;display:inline-block;vertical-align:middle}
+.bar>i{display:block;height:100%;background:var(--accent)}
+.warn{border-left:3px solid var(--med);padding:6px 10px;margin:6px 0;background:var(--bg)}
+ul{margin:4px 0 10px;padding-left:20px}
+a{color:var(--accent)}
+code{font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <h1>SentinelAI <span class="muted">- AI SOC Assistant</span></h1>
+  <span class="mode" id="mode">loading...</span>
+</header>
+<main>
+  <section>
+    <div class="panel"><h2>Incident queue</h2><div id="list"></div></div>
+  </section>
+  <section id="detail"><div class="panel muted">Select an incident to investigate.</div></section>
+</main>
+<script>
+let MODE = "live", incidents = [], details = {}, current = null;
+
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error(String(r.status));
+  return r.json();
+}
+
+async function init() {
+  try {
+    incidents = await api("/api/v1/incidents");
+    MODE = "live";
+  } catch (e) {
+    const d = await api("demo.json");
+    MODE = "static";
+    incidents = d.incidents;
+    d.incidents.forEach(x => { details[x.incident_id] = x; });
+  }
+  document.getElementById("mode").textContent =
+    MODE === "live" ? "LIVE: FastAPI backend" : "STATIC DEMO: precomputed synthetic data";
+  renderList();
+  if (incidents.length) select(incidents[0].incident_id);
+}
+
+function renderList() {
+  document.getElementById("list").innerHTML = incidents.map(i => `
+    <div class="inc ${i.incident_id === current ? "sel" : ""}" data-id="${esc(i.incident_id)}">
+      <span class="sev ${esc(i.severity)}">${esc(i.severity)}</span>
+      <span class="chip">${esc(i.status)}</span>
+      <div><b>${esc(i.title)}</b></div>
+      <div class="chip">${esc(i.event_count)} events | ${esc(i.start_time.slice(11, 19))} UTC</div>
+    </div>`).join("");
+}
+
+async function select(id) {
+  current = id;
+  if (MODE === "live") details[id] = await api(`/api/v1/incidents/${id}`);
+  renderList();
+  renderDetail(details[id]);
+}
+
+function list(items) {
+  return items && items.length ? "<ul>" + items.map(i => `<li>${esc(i)}</li>`).join("") + "</ul>" : '<p class="muted">None</p>';
+}
+
+function analysisHtml(a, id) {
+  if (!a) {
+    return `<p class="muted">No AI analysis yet.</p><button class="primary" data-act="analyze">Run AI analysis</button>`;
+  }
+  const mock = a.model === "mock-provider"
+    ? '<div class="warn">Mock provider: offline demo output, not a real LLM.</div>' : "";
+  const warns = (a.warnings || []).map(w => `<div class="warn">${esc(w)}</div>`).join("");
+  const ev = (a.evidence || []).map(e =>
+    `<li><a href="#" data-ev="${esc(e.event_id)}"><code>${esc(e.event_id)}</code></a> - ${esc(e.reason)}</li>`).join("");
+  return `${mock}${warns}
+    <p><b>${esc(a.summary)}</b></p>
+    <p>${esc(a.severity_assessment)}<br>Confidence:
+      <span class="bar"><i style="width:${Math.round((a.confidence || 0) * 100)}%"></i></span> ${Math.round((a.confidence || 0) * 100)}%</p>
+    <h2>Facts</h2>${list(a.facts)}
+    <h2>Hypotheses (not confirmed)</h2>${list(a.hypotheses)}
+    <h2>Evidence (click to highlight)</h2>${ev ? "<ul>" + ev + "</ul>" : '<p class="muted">None</p>'}
+    <h2>MITRE ATT&amp;CK</h2>${list(a.mitre_mapping)}
+    <h2>Next steps</h2>${list(a.next_steps)}
+    <h2>Recommended response (needs human approval)</h2>${list(a.recommended_response)}
+    <h2>Unknowns</h2>${list(a.unknowns)}
+    <p class="chip">Playbooks: ${esc((a.playbook_refs || []).join(", "))}<br>
+      Model ${esc(a.model)} | prompt ${esc(a.prompt_version)} | ${esc(a.created_at)}<br>
+      AI output is decision support. Verify against the evidence.</p>`;
+}
+
+function renderDetail(d) {
+  const dets = d.detections.map(x =>
+    `<li><span class="sev ${esc(x.severity)}">${esc(x.severity)}</span> <b>${esc(x.rule_id)}</b>: ${esc(x.severity_rationale)}</li>`).join("");
+  const rows = d.events.map(e => `
+    <tr id="ev-${esc(e.event_id)}"><td>${esc(e.timestamp.slice(11, 19))}</td><td>${esc(e.event_type)}</td>
+    <td>${esc(e.username)}</td><td>${esc(e.src_ip)}</td><td>${esc(e.message)}</td></tr>`).join("");
+  const analyzeNote = MODE === "static"
+    ? '<p class="chip">Static demo: analysis is precomputed and verdicts are not saved.</p>' : "";
+  document.getElementById("detail").innerHTML = `
+    <div class="panel">
+      <span class="sev ${esc(d.severity)}">${esc(d.severity)}</span> <span class="chip">status: ${esc(d.status)}</span>
+      <h2 style="margin-top:6px">${esc(d.title)}</h2>
+      <div class="chip">${esc(d.start_time)} to ${esc(d.end_time)}</div>
+      <div class="chip">Entities: ${esc(JSON.stringify(d.entities))}</div>
+    </div>
+    <div class="panel"><h2>Why this severity (rule-based)</h2><ul>${dets}</ul></div>
+    <div class="panel"><h2>Timeline</h2><div class="tablewrap"><table>
+      <tr><th>Time (UTC)</th><th>Type</th><th>User</th><th>Source IP</th><th>Log message</th></tr>${rows}</table></div></div>
+    <div class="panel"><h2>AI analysis</h2>${analyzeNote}${analysisHtml(d.analysis, d.incident_id)}</div>
+    <div class="panel"><h2>Analyst verdict</h2>
+      <button data-verdict="true_positive">True positive</button>
+      <button data-verdict="false_positive">False positive</button>
+      <button data-verdict="needs_more_data">Needs more data</button></div>`;
+}
+
+function highlight(id) {
+  document.querySelectorAll("tr.hl").forEach(r => r.classList.remove("hl"));
+  const row = document.getElementById("ev-" + id);
+  if (row) { row.classList.add("hl"); row.scrollIntoView({behavior: "smooth", block: "center"}); }
+}
+
+async function setVerdict(v) {
+  if (MODE === "live") {
+    await api(`/api/v1/incidents/${current}/feedback`, {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({verdict: v, note: ""})});
+    incidents = await api("/api/v1/incidents");
+  } else {
+    details[current].status = v;
+    incidents.find(i => i.incident_id === current).status = v;
+  }
+  select(current);
+}
+
+document.addEventListener("click", async e => {
+  const inc = e.target.closest("[data-id]");
+  if (inc) return select(inc.dataset.id);
+  const ev = e.target.closest("[data-ev]");
+  if (ev) { e.preventDefault(); return highlight(ev.dataset.ev); }
+  const v = e.target.closest("[data-verdict]");
+  if (v) return setVerdict(v.dataset.verdict);
+  if (e.target.closest('[data-act="analyze"]')) {
+    await api(`/api/v1/incidents/${current}/analyze`, {method: "POST"});
+    select(current);
+  }
+});
+
+init();
+</script>
+</body>
+</html>

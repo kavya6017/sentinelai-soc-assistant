@@ -1,0 +1,7 @@
+pydantic>=2
+fastapi
+uvicorn
+httpx
+pytest
+# optional, only for LLM_PROVIDER=anthropic or --live:
+# anthropic
